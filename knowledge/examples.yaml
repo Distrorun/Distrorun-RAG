@@ -1,0 +1,111 @@
+# =========================================
+# DistroRun Example Configurations
+# These examples demonstrate valid YAML configs for the DistroRun OS builder.
+# =========================================
+
+# ----- Example 1: Alpine Minimal Server -----
+# Alpine does NOT use the "type" field. It is always a minimal server.
+---
+version: "1.0"
+name: testOS
+
+distro:
+  base: alpine
+
+packages:
+  - nginx
+  - vim
+  - curl
+  - openssh
+
+users:
+  - name: root
+    password: "toor"
+  - name: charif
+    password: "charif123"
+
+services:
+  enable:
+    - nginx
+    - sshd
+    - networking
+
+build:
+  sbom: true
+
+
+# ----- Example 2: Fedora Server -----
+# Fedora REQUIRES the "type" field (server or workstation).
+---
+version: "1"
+name: my-fedora-server
+
+distro:
+  base: fedora
+  type: server
+
+packages:
+  - nginx
+  - vim
+  - curl
+
+users:
+  - name: user1
+    password: "securepassword123"
+
+services:
+  enable:
+    - nginx
+
+build:
+  sbom: true
+
+
+# ----- Example 3: Fedora Workstation -----
+# type: workstation includes the graphical stack and desktop dependencies.
+---
+version: "1"
+name: my-fedora-workstation
+
+distro:
+  base: fedora
+  type: workstation
+
+packages:
+  - gnome-shell
+  - firefox
+  - vim
+
+users:
+  - name: user1
+    password: "securepassword123"
+
+services:
+  enable:
+    - gdm
+
+build:
+  sbom: true
+
+
+# ----- Example 4: Alpine with just root -----
+---
+version: "1"
+name: my-alpine-server
+
+distro:
+  base: alpine
+
+packages:
+  - nginx
+
+users:
+  - name: root
+    password: rootpassword
+
+services:
+  enable:
+    - nginx
+
+build:
+  sbom: false
