@@ -9,23 +9,40 @@ import ollama
 import yaml
 import jsonschema
 
+# Use the client instance for session-consistent prefix caching
+client = ollama.Client()
 
 KNOWLEDGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "knowledge")
-MODEL = "ministral-3:3b"
+MODEL = "gemma4:e2b"
+
+# Ollama options applied to every chat call
+OLLAMA_OPTIONS = {
+    "num_predict": 512,   # YAML configs are short; cap output tokens
+    "num_ctx":     8192,  # system prompt alone is ~3.6K tokens; 4096 truncated the knowledge
+    "temperature": 0.1,   # deterministic output, slightly faster
+    "num_thread":  12,    # tune for your i7-1260P (try 8-16)
+}
 
 
 def load_knowledge():
     """Load all knowledge base files into memory."""
     files = {}
-    for name in ("schema.json", "examples.yaml", "docs.md"):
+    required_files = ("schema.json", "examples.yaml", "docs.md")
+    for name in required_files:
         path = os.path.join(KNOWLEDGE_DIR, name)
-        with open(path, "r") as f:
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Required knowledge file missing: {path}")
+        with open(path, "r", encoding="utf-8") as f:
             files[name] = f.read()
     return files
 
 
 def build_system_prompt(knowledge):
-    """Build the system prompt with all knowledge injected."""
+    """
+    Build the system prompt.
+    IMPORTANT: This string must be EXACTLY the same across calls to
+    trigger Ollama's prefix caching.
+    """
     return f"""You are a DistroRun configuration generator. You generate ONLY valid YAML
 configuration files for the DistroRun custom Linux OS builder.
 
@@ -61,16 +78,17 @@ CRITICAL RULES:
 7. Only use keys defined in the schema. No extra properties.
 8. Use realistic package names from the target distro's repos.
 9. version must be a quoted string like "1" or "1.0".
-10. password MUST ALWAYS be like that mypass123. NEVER leave it quoted like "mypass123" .
+10. password MUST ALWAYS be like that mypass123. NEVER leave it quoted like "mypass123".
 """
-
 
 
 def extract_yaml(text):
     """Extract YAML content from LLM response, stripping any markdown fences."""
-    # Strip markdown code fences if present
     text = re.sub(r"^```(?:ya?ml)?\s*\n", "", text, flags=re.MULTILINE)
     text = re.sub(r"\n```\s*$", "", text, flags=re.MULTILINE)
+    text = text.strip()
+    text = re.sub(r"^---\s*\n", "", text)
+    text = re.sub(r"\n---\s*$", "", text)
     return text.strip()
 
 
@@ -81,7 +99,6 @@ def coerce_passwords(parsed):
     for user in parsed.get("users", []):
         if isinstance(user, dict) and "password" in user:
             user["password"] = str(user["password"])
-    # Also coerce version to string
     if "version" in parsed:
         parsed["version"] = str(parsed["version"])
     return parsed
@@ -97,57 +114,83 @@ def validate_yaml(yaml_str, schema):
     if not isinstance(parsed, dict):
         return None, ["Output is not a YAML mapping"]
 
-    # Fix common LLM issues: unquoted passwords and versions
     parsed = coerce_passwords(parsed)
 
     errors = []
     try:
         jsonschema.validate(instance=parsed, schema=schema)
     except jsonschema.ValidationError as e:
-        errors.append(f"Schema validation: {e.message} (at {'.'.join(str(p) for p in e.absolute_path)})" if e.absolute_path else f"Schema validation: {e.message}")
+        path = ".".join(str(p) for p in e.absolute_path)
+        msg = f"Schema validation: {e.message} (at {path})" if path else f"Schema validation: {e.message}"
+        errors.append(msg)
 
     return parsed, errors
 
+
+def warmup(system_prompt):
+    """
+    Pre-warm the model so the first real request isn't slow.
+    Generates just 1 token to load weights and cache the system prompt.
+    """
+    print("\033[90m  Warming up model...\033[0m", end="", flush=True)
+    try:
+        client.chat(
+            model=MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user",   "content": "hi"},
+            ],
+            think=False,
+            options={**OLLAMA_OPTIONS, "num_predict": 1},
+        )
+        print("\033[90m done.\033[0m\n")
+    except Exception as e:
+        print(f"\n\033[33m  Warmup failed (continuing anyway): {e}\033[0m\n")
 
 
 def generate(prompt, system_prompt, schema):
     """Generate a DistroRun YAML config from a natural language prompt."""
     print(f"\n\033[0m Prompt: \033[1m{prompt}\033[0m")
-    print(f"\033[90m  Waiting for response...\033[0m\n")
+    print(f"\033[90m  Generating...\033[0m\n")
 
+    chunks = []
     try:
-        response = ollama.chat(
+        stream = client.chat(
             model=MODEL,
             messages=[
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
+                {"role": "user",   "content": prompt},
             ],
+            think=False,   # gemma4:e2b is a thinking model — without this it emits empty content
+            options=OLLAMA_OPTIONS,
+            stream=True,   # stream tokens as they arrive
         )
+        for chunk in stream:
+            token = chunk["message"]["content"]
+            print(token, end="", flush=True)
+            chunks.append(token)
+        print()  # newline after streamed output
+
     except Exception as e:
         print(f"\033[31m✗ Ollama error:\033[0m {e}")
         print(f"\033[90m  Make sure Ollama is running (ollama serve) and {MODEL} is pulled.\033[0m")
         return None
 
-    raw = response["message"]["content"]
+    raw = "".join(chunks)
     yaml_str = extract_yaml(raw)
-
-    # Validate
     parsed, errors = validate_yaml(yaml_str, schema)
 
     if errors:
-        print("\033[33m Validation issues:\033[0m")
+        print("\n\033[33m Validation issues:\033[0m")
         for err in errors:
             print(f"  \033[33m•\033[0m {err}")
         print(f"\n\033[90m--- Raw output ---\033[0m")
         print(yaml_str)
         print(f"\033[90m--- End ---\033[0m\n")
-        return yaml_str  # Return anyway so user can see it
-    else:
-        print("\033[32m Valid DistroRun YAML generated!\033[0m\n")
-        print(yaml_str)
-        print()
         return yaml_str
-
+    else:
+        print(f"\n\033[32m✓ Valid DistroRun YAML generated!\033[0m\n")
+        return yaml_str
 
 
 BANNER = """
@@ -170,9 +213,12 @@ def main():
 
     schema = json.loads(knowledge["schema.json"])
     system_prompt = build_system_prompt(knowledge)
-    print(f"\033[0m System prompt: {len(system_prompt):,} chars\n")
+    print(f"\033[0m System prompt: {len(system_prompt):,} chars")
 
-    # Check if a prompt was passed as argument
+    # Pre-warm the model to load weights + cache the system prompt
+    warmup(system_prompt)
+
+    # Single-shot mode (argument passed on command line)
     if len(sys.argv) > 1:
         prompt = " ".join(sys.argv[1:])
         generate(prompt, system_prompt, schema)

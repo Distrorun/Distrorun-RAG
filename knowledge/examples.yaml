@@ -1,13 +1,14 @@
 # =========================================
 # DistroRun Example Configurations
 # These examples demonstrate valid YAML configs for the DistroRun OS builder.
+# Each block separated by --- is a complete, standalone config.
 # =========================================
 
-# ----- Example 1: Alpine Minimal Server -----
-# Alpine does NOT use the "type" field. It is always a minimal server.
+# ----- Example 1: Alpine Minimal Live ISO -----
+# Default output: live ISO. Alpine omits "distro.type".
 ---
 version: "1.0"
-name: testOS
+name: my-alpine-server
 
 distro:
   base: alpine
@@ -34,8 +35,7 @@ build:
   sbom: true
 
 
-# ----- Example 2: Fedora Server -----
-# Fedora REQUIRES the "type" field (server or workstation).
+# ----- Example 2: Fedora Server Live ISO -----
 ---
 version: "1"
 name: my-fedora-server
@@ -50,19 +50,22 @@ packages:
   - curl
 
 users:
-  - name: user1
+  - name: admin
     password: "securepassword123"
 
 services:
   enable:
     - nginx
+    - sshd
+    - NetworkManager
 
 build:
   sbom: true
 
 
-# ----- Example 3: Fedora Workstation -----
-# type: workstation includes the graphical stack and desktop dependencies.
+# ----- Example 3: Fedora Workstation Live ISO -----
+# type: workstation pulls the GNOME stack on top of the server base.
+# Don't add gnome-shell to packages — the engine installs it automatically.
 ---
 version: "1"
 name: my-fedora-workstation
@@ -72,26 +75,122 @@ distro:
   type: workstation
 
 packages:
-  - gnome-shell
   - firefox
   - vim
+  - htop
 
 users:
-  - name: user1
+  - name: admin
     password: "securepassword123"
 
 services:
   enable:
     - gdm
+    - NetworkManager
+    - sshd
 
 build:
   sbom: true
 
 
-# ----- Example 4: Alpine with just root -----
+# ----- Example 4: Fedora Workstation as a Daily-Driver VM -----
+# build.output: disk produces a qcow2 importable into virt-manager directly,
+# or convertible to vmdk for VMware via qemu-img convert.
 ---
 version: "1"
-name: my-alpine-server
+name: bestOS_in_the_world
+
+distro:
+  base: fedora
+  type: workstation
+
+users:
+  - name: admin
+    password: admin123
+  - name: root
+    password: toor
+
+packages:
+  - vim
+  - curl
+  - htop
+
+services:
+  enable:
+    - NetworkManager
+    - gdm
+    - sshd
+
+build:
+  output: disk
+  disk_size: 20G
+  sbom: false
+
+
+# ----- Example 5: Alpine Persistent USB Image -----
+# build.output: img creates a raw image with a boot partition + a
+# DISTRORUN_PERS-labeled ext4 partition for persistent overlay storage.
+---
+version: "1"
+name: my-alpine-usb
+
+distro:
+  base: alpine
+
+packages:
+  - nginx
+  - htop
+  - vim
+
+users:
+  - name: root
+    password: toor
+
+services:
+  enable:
+    - networking
+    - sshd
+
+build:
+  output: img
+  persist_size: 4G
+  sbom: false
+
+
+# ----- Example 6: Fedora Server Disk Image (headless VM) -----
+---
+version: "1"
+name: my-fedora-headless
+
+distro:
+  base: fedora
+  type: server
+
+packages:
+  - nginx
+  - postgresql-server
+  - vim
+
+users:
+  - name: admin
+    password: changeme
+
+services:
+  enable:
+    - nginx
+    - sshd
+    - NetworkManager
+
+build:
+  output: disk
+  disk_size: 8G
+  sbom: true
+
+
+# ----- Example 7: Alpine Minimal (sbom off, default ISO) -----
+---
+version: "1"
+name: my-alpine-minimal
 
 distro:
   base: alpine

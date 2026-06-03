@@ -1,7 +1,7 @@
 {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "DistroRun Configuration",
-    "description": "Schema for DistroRun YAML configuration files. Defines the target OS, packages, users, services, and build options for a custom Linux image.",
+    "description": "Schema for DistroRun YAML configuration files. Defines the target OS, packages, users, services, and build options (ISO live CD, qcow2 disk image, or USB image with persistence) for a custom Linux image.",
     "type": "object",
     "required": [
         "version",
@@ -22,11 +22,11 @@
         },
         "name": {
             "type": "string",
-            "description": "The name of your DistroRun configuration."
+            "description": "The name of your DistroRun configuration. Used as the default output filename and as the system hostname (when no users are defined; otherwise the first user's name becomes the hostname)."
         },
         "distro": {
             "type": "object",
-            "description": "Defines the target operating system and its architecture profile. DistroRun automatically injects the necessary base packages (kernel, bootloader, init system) based on this selection.",
+            "description": "Defines the target operating system and its profile. DistroRun automatically injects the necessary base packages (kernel, bootloader, init system) based on this selection.",
             "required": [
                 "base"
             ],
@@ -34,7 +34,7 @@
             "properties": {
                 "base": {
                     "type": "string",
-                    "description": "The target distribution.",
+                    "description": "The target distribution. Alpine uses apk + OpenRC + ISOLINUX. Fedora uses dnf + systemd + GRUB2.",
                     "enum": [
                         "fedora",
                         "alpine"
@@ -42,30 +42,17 @@
                 },
                 "type": {
                     "type": "string",
-                    "description": "The system profile. Required for Fedora (server or workstation). Ignored for Alpine.",
+                    "description": "The system profile. For Fedora: 'server' (default, headless) or 'workstation' (adds GNOME desktop, GDM, Firefox). Ignored for Alpine.",
                     "enum": [
                         "server",
                         "workstation"
                     ]
                 }
-            },
-            "if": {
-                "properties": {
-                    "base": {
-                        "const": "fedora"
-                    }
-                }
-            },
-            "then": {
-                "required": [
-                    "base",
-                    "type"
-                ]
             }
         },
         "packages": {
             "type": "array",
-            "description": "A list of software packages to install via the distribution's native package manager (dnf for Fedora, apk for Alpine). Do not include base system dependencies (like systemd or linux-kernel); the DistroRun engine handles these automatically.",
+            "description": "A list of software packages to install via the distribution's native package manager (dnf for Fedora, apk for Alpine). Do not include base system dependencies (like systemd, kernel, NetworkManager); the DistroRun engine handles these automatically.",
             "items": {
                 "type": "string"
             },
@@ -79,7 +66,7 @@
         },
         "users": {
             "type": "array",
-            "description": "Defines the system users. At least one user must be defined to ensure the system is accessible after booting.",
+            "description": "Defines the system users. At least one user must be defined to ensure the system is accessible after booting. On Fedora, non-root users are added to the 'wheel' group automatically (granting sudo via the default sudoers rule).",
             "minItems": 1,
             "items": {
                 "type": "object",
@@ -91,34 +78,35 @@
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "The UNIX username (e.g., root, charif).",
+                        "description": "The UNIX username (e.g., root, admin, charif). The first user's name is also written to /etc/hostname.",
                         "examples": [
                             "root",
-                            "charif"
+                            "admin"
                         ]
                     },
                     "password": {
                         "type": "string",
-                        "description": "The plain-text password. DistroRun reads this and securely hashes it (e.g., via SHA-512) before injecting it into /etc/shadow. The plain text is never stored in the final OS image."
+                        "description": "The plain-text password. DistroRun reads this and hashes it (SHA-512 via chpasswd) before injecting it into /etc/shadow. The plain text is never stored in the final image."
                     }
                 }
             }
         },
         "services": {
             "type": "object",
-            "description": "Manages the runtime initialization of services. DistroRun translates these instructions into systemd symlinks for Fedora, or OpenRC runlevels for Alpine.",
+            "description": "Manages the runtime initialization of services. DistroRun translates these instructions into 'systemctl enable' for Fedora, or 'rc-update add ... default' for Alpine.",
             "additionalProperties": false,
             "properties": {
                 "enable": {
                     "type": "array",
-                    "description": "Services to start automatically at boot.",
+                    "description": "Services to start automatically at boot. Use systemd unit names on Fedora (e.g., sshd, NetworkManager, gdm) or OpenRC service names on Alpine (e.g., sshd, networking).",
                     "items": {
                         "type": "string"
                     },
                     "examples": [
                         [
-                            "nginx",
-                            "sshd"
+                            "sshd",
+                            "NetworkManager",
+                            "gdm"
                         ]
                     ]
                 }
@@ -126,12 +114,36 @@
         },
         "build": {
             "type": "object",
-            "description": "Controls the behavior of the DistroRun Go engine during the artifact generation phase.",
+            "description": "Controls the engine's artifact generation behavior. Picks the output format (live ISO, qcow2 disk image, or USB image with persistence) and SBOM generation.",
             "additionalProperties": false,
             "properties": {
+                "output": {
+                    "type": "string",
+                    "description": "Output format. 'iso' = bootable live CD/DVD (no persistence by default). 'disk' = qcow2 disk image, drop-in for virt-manager / QEMU / VMware after qemu-img conversion (full installed system, persistent). 'img' = raw USB image with two partitions (boot + DISTRORUN_PERS), live boot with persistent overlay. Defaults to 'iso' if omitted.",
+                    "enum": [
+                        "iso",
+                        "disk",
+                        "img"
+                    ],
+                    "default": "iso"
+                },
+                "disk_size": {
+                    "type": "string",
+                    "description": "Total disk size for output: disk (qcow2 mode). Format: '<integer>G' or '<integer>M' (e.g., '8G', '20G', '512M'). Defaults to '4G'. Ignored when output is 'iso' or 'img'.",
+                    "pattern": "^[0-9]+[GM]$",
+                    "examples": ["4G", "8G", "20G"],
+                    "default": "4G"
+                },
+                "persist_size": {
+                    "type": "string",
+                    "description": "Size of the persistence partition for output: img (USB mode). Format: '<integer>G' or '<integer>M'. Defaults to '2G'. Ignored when output is 'iso' or 'disk'.",
+                    "pattern": "^[0-9]+[GM]$",
+                    "examples": ["2G", "4G"],
+                    "default": "2G"
+                },
                 "sbom": {
                     "type": "boolean",
-                    "description": "If true, the engine scans the final rootfs and generates a Software Bill of Materials (SPDX JSON). Set to false for faster, iterative development builds. Defaults to false if omitted.",
+                    "description": "If true, the engine scans the final rootfs and generates a Software Bill of Materials (SPDX 2.3 JSON). Uses Trivy when available (recommended), otherwise falls back to a per-distro package scanner. Defaults to false.",
                     "default": false
                 }
             }

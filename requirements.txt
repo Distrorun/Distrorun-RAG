@@ -1,3 +1,6 @@
 ollama
 pyyaml
 jsonschema
+fastapi
+uvicorn
+sse-starlette
